@@ -38,7 +38,7 @@ void assign_zones(Plan& plan) {
         }
         if (!within(z.kx, 0.001, 10000) || !within(z.ky, 0.001, 10000)
             || !within(z.capacity, 1, 1e9) || !within(z.initial, 1, 3000)
-            || !within(z.limit, 1, 3000)) {
+            || !within(z.limit, 1, 3000) || !within(z.angle, -max_principal_angle, max_principal_angle)) {
             throw std::runtime_error("zone properties outside supported range: " + z.name);
         }
         for (auto y = z.y0; y < z.y1; ++y) {
@@ -107,7 +107,10 @@ void compile_calendar(Plan& plan) {
             throw std::runtime_error("phase does not describe every zone and patch: " + phase.name);
         }
         for (auto source : phase.sources) {
-            if (!within(source, 0, 1e9)) {
+            // Manufactured-solution verification drives the solver with signed
+            // sources; the plan reader additionally rejects negative power in
+            // plan files, where volumetric heating is physically non-negative.
+            if (!within(source, -1e9, 1e9)) {
                 throw std::runtime_error("invalid heat source in phase: " + phase.name);
             }
         }
@@ -133,6 +136,16 @@ std::size_t Grid::length(Side side) const noexcept {
 
 double seconds(Tick duration) noexcept {
     return static_cast<double>(duration) / 1000.0;
+}
+
+Tensor rotated_tensor(double kx, double ky, double angle_deg) noexcept {
+    const double radians = angle_deg * 3.141592653589793238462643383279502884 / 180.0;
+    const double c = std::cos(radians);
+    const double s = std::sin(radians);
+    const double cc = c * c;
+    const double ss = s * s;
+    const double cs = c * s;
+    return {kx * cc + ky * ss, kx * ss + ky * cc, (kx - ky) * cs};
 }
 
 const char* side_name(Side side) noexcept {

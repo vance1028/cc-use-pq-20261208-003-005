@@ -26,7 +26,7 @@ double norm(const Vector& values) {
 class IncrementSystem {
 public:
     IncrementSystem(const Mesh& mesh, const Loads& loads, const Vector& old, double dt)
-        : mesh_(mesh), anchor_(old.size()), diagonal_(old.size()), rhs_(loads.source_watts) {
+        : mesh_(mesh), loads_(loads), anchor_(old.size()), diagonal_(old.size()), rhs_(loads.source_watts) {
         for (std::size_t i = 0; i < old.size(); ++i) {
             anchor_[i] = mesh.capacities[i] / dt;
         }
@@ -38,11 +38,13 @@ public:
         }
         diagonal_ = anchor_;
         for (const auto& contact : mesh.contacts) {
-            const double power = contact.conductance * (old[contact.b] - old[contact.a]);
-            diagonal_[contact.a] += contact.conductance;
-            diagonal_[contact.b] += contact.conductance;
-            rhs_[contact.a] += power;
-            rhs_[contact.b] -= power;
+            add_coupling(contact, old);
+        }
+        for (const auto& contact : mesh.cross_links) {
+            add_coupling(contact, old);
+        }
+        for (const auto& contact : loads.wall_cross) {
+            add_wall_coupling(contact, old);
         }
     }
 
@@ -57,6 +59,16 @@ public:
             out[contact.a] += term;
             out[contact.b] -= term;
         }
+        for (const auto& contact : mesh_.cross_links) {
+            const double term = contact.conductance * (x[contact.a] - x[contact.b]);
+            out[contact.a] += term;
+            out[contact.b] -= term;
+        }
+        for (const auto& contact : loads_.wall_cross) {
+            const double term = contact.conductance * (x[contact.cell_a] - x[contact.cell_b]);
+            out[contact.cell_a] += term;
+            out[contact.cell_b] -= term;
+        }
     }
 
     void precondition(const Vector& r, Vector& z) const {
@@ -66,7 +78,24 @@ public:
     }
 
 private:
+    void add_coupling(const Contact& contact, const Vector& old) {
+        const double power = contact.conductance * (old[contact.b] - old[contact.a]);
+        diagonal_[contact.a] += contact.conductance;
+        diagonal_[contact.b] += contact.conductance;
+        rhs_[contact.a] += power;
+        rhs_[contact.b] -= power;
+    }
+
+    void add_wall_coupling(const WallCross& contact, const Vector& old) {
+        const double power = contact.conductance * (old[contact.cell_b] - old[contact.cell_a]);
+        diagonal_[contact.cell_a] += contact.conductance;
+        diagonal_[contact.cell_b] += contact.conductance;
+        rhs_[contact.cell_a] += power;
+        rhs_[contact.cell_b] -= power;
+    }
+
     const Mesh& mesh_;
+    const Loads& loads_;
     Vector anchor_;
     Vector diagonal_;
     Vector rhs_;

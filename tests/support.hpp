@@ -81,4 +81,28 @@ inline std::string replace_once(std::string original, const std::string& from, c
     return original;
 }
 
+// Build a homogeneous square tray whose material principal axes are rotated
+// angle_deg off the grid x-axis. Every cell is its own zone so manufactured
+// source fields can vary per cell while sharing one tensor orientation.
+inline thermal::Plan rotated_square(std::size_t n, double k_parallel, double k_normal,
+                                    double angle_deg) {
+    using thermal::Side;
+    thermal::Plan p;
+    p.grid = {n, n, 1, 1, 1};
+    p.step = 1000;
+    for (std::size_t y = 0; y < n; ++y) {
+        for (std::size_t x = 0; x < n; ++x) {
+            const auto id = p.grid.index(x, y);
+            p.zones.push_back({"z" + std::to_string(id), x, x + 1, y, y + 1,
+                               k_parallel, k_normal, 1, room, 400});
+            p.zones.back().angle = angle_deg;
+        }
+    }
+    p.patches = {{"west", Side::west, 0, n}, {"east", Side::east, 0, n},
+                 {"south", Side::south, 0, n}, {"north", Side::north, 0, n}};
+    p.phases = {{"hold", 1000, std::vector<double>(p.zones.size()),
+                 std::vector<thermal::Boundary>(4)}};
+    return p;
+}
+
 }

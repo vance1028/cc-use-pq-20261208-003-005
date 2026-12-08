@@ -17,6 +17,17 @@ enum class BoundaryKind { insulated, temperature, flux, convection };
 
 constexpr std::array<Side, 4> sides{Side::west, Side::east, Side::south, Side::north};
 constexpr double reference_temperature = 273.15;
+constexpr double max_principal_angle = 360.0;
+
+// Conductivity tensor in grid coordinates for a zone whose principal axes are
+// rotated by zone.angle degrees counter-clockwise off the grid x-axis.
+struct Tensor {
+    double kxx{};
+    double kyy{};
+    double kxy{};
+};
+
+Tensor rotated_tensor(double kx, double ky, double angle_deg) noexcept;
 
 struct Grid {
     std::size_t nx{};
@@ -37,6 +48,9 @@ struct Zone {
     std::size_t x0{}, x1{}, y0{}, y1{};
     double kx{}, ky{}, capacity{};
     double initial{}, limit{};
+    // Angle in degrees from the grid x-axis to the material principal (kx) axis.
+    // Zero reproduces the axis-aligned legacy formulation.
+    double angle{};
 };
 
 struct Patch {

@@ -149,6 +149,41 @@ void invalid_physics_and_time_never_reach_solver() {
     rejects([&] { validate_plan(p); }, "invalid grid dimensions");
 }
 
+void principal_axis_angle_is_optional_and_bounded() {
+    const std::string base = R"(thermal-plan 1
+mesh 2 1 1 1 1
+step 5
+zone plain 0 1 0 1 1 2 10 300 310
+zone other 1 2 0 1 1 2 10 300 310
+patch west west 0 1
+patch east east 0 1
+patch south south 0 2
+patch north north 0 2
+phase hold 5
+power plain 0
+power other 0
+edge west insulated
+edge east insulated
+edge south insulated
+edge north insulated
+end
+)";
+    // Legacy nine-field zone keeps an implicit zero angle and the axis path.
+    check(parse(base).zones[0].angle == 0.0, "legacy zone defaults to zero angle");
+    const auto angled = replace_once(base, "zone plain 0 1 0 1 1 2 10 300 310",
+                                     "zone plain 0 1 0 1 1 2 10 300 310 -90");
+    near(parse(angled).zones[0].angle, -90, 0, "negative principal angle accepted");
+    rejects([&] { parse(replace_once(base, "300 310\nzone other",
+                                     "300 310 360.1\nzone other")); }, "zone properties");
+    rejects([&] { parse(replace_once(base, "300 310\nzone other",
+                                     "300 310 -360.1\nzone other")); }, "zone properties");
+    rejects([&] { parse(replace_once(base, "300 310\nzone other",
+                                     "300 310 90x\nzone other")); }, "invalid number");
+    // A rotated plan still keeps its negative volumetric-source rejection.
+    rejects([&] { parse(replace_once(angled, "power plain 0", "power plain -5")); },
+            "invalid heat source");
+}
+
 }
 
 int main() {
@@ -158,5 +193,6 @@ int main() {
         malformed_records_have_diagnostics();
         invalid_geometry_never_reaches_solver();
         invalid_physics_and_time_never_reach_solver();
+        principal_axis_angle_is_optional_and_bounded();
     });
 }

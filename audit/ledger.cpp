@@ -60,6 +60,26 @@ TransferTotals integrate_transfers(const Plan& plan, const Mesh& mesh, const Loa
             heat.exchange[b] -= into_a;
         }
     }
+    for (const auto& link : mesh.cross_links) {
+        const auto a = plan.cell_zones[link.a];
+        const auto b = plan.cell_zones[link.b];
+        if (a != b) {
+            const auto into_a = dt * link.conductance * (field[link.b] - field[link.a]);
+            heat.exchange[a] += into_a;
+            heat.exchange[b] -= into_a;
+        }
+    }
+    // Active tangential wall couplings redistribute energy along a boundary;
+    // they are internal to the specimen and so enter the inter-zone exchange.
+    for (const auto& link : loads.wall_cross) {
+        const auto a = plan.cell_zones[link.cell_a];
+        const auto b = plan.cell_zones[link.cell_b];
+        if (a != b) {
+            const auto into_a = dt * link.conductance * (field[link.cell_b] - field[link.cell_a]);
+            heat.exchange[a] += into_a;
+            heat.exchange[b] -= into_a;
+        }
+    }
     return heat;
 }
 
@@ -78,7 +98,11 @@ void check_totals(const PhaseSummary& phase) {
     }
     for (const auto& summary : phase.zones) {
         const auto& h = summary.heat;
-        if (!balances(h) || h.generated < 0) {
+        // Signed volumetric sources are valid: manufactured-solution
+        // verification drives the solver with heat sinks. Plan files still
+        // reject negative power at the reader, so physical plans keep
+        // non-negative generation; only the closure is enforced here.
+        if (!balances(h)) {
             throw std::runtime_error("zone energy does not balance");
         }
         zone_boundary += h.boundary;
@@ -154,13 +178,14 @@ bool balances(const HeatBalance& tally) noexcept {
     return std::isfinite(scale) && close(tally.error(), 0, scale);
 }
 
-std::vector<double> zone_inventory(const Plan& plan, const Mesh& mesh, const std::vector<double>& field) {
+std::vector<long double> zone_inventory_exact(const Plan& plan, const Mesh& mesh,
+                                              const std::vector<double>& field) {
     std::vector<long double> sums(plan.zones.size());
     for (std::size_t i = 0; i < field.size(); ++i) {
         sums[plan.cell_zones[i]] += static_cast<long double>(mesh.capacities[i]) *
                                   (static_cast<long double>(field[i]) - reference_temperature);
     }
-    return {sums.begin(), sums.end()};
+    return sums;
 }
 
 PhaseSummary open_phase(const Plan& plan, const Mesh& mesh, Tick begin, const std::vector<double>& field) {
@@ -186,20 +211,34 @@ void record_step(const Plan& plan, const Mesh& mesh, const Loads& loads, Tick en
     }
     const auto elapsed = end - phase.end;
     const auto& field = result.temperatures;
-    const auto before = zone_inventory(plan, mesh, old);
-    const auto after = zone_inventory(plan, mesh, field);
+    const auto before = zone_inventory_exact(plan, mesh, old);
+    const auto after = zone_inventory_exact(plan, mesh, field);
     const auto transfers = integrate_transfers(plan, mesh, loads, field, elapsed);
 
     // Commit the sample only after each local balance passes, including the
-    // opposite signs for energy exchanged by a pair of material zones.
+    // opposite signs for energy exchanged by a pair of material zones. The
+    // inventory change is kept in extended precision so the additional rotated
+    // corner couplings do not accumulate round-off past the ledger tolerance.
     std::vector<HeatBalance> step;
     step.reserve(plan.zones.size());
     for (std::size_t z = 0; z < plan.zones.size(); ++z) {
-        step.push_back({before[z], after[z], static_cast<double>(transfers.generated[z]),
-                        static_cast<double>(transfers.boundary[z]), static_cast<double>(transfers.exchange[z])});
-        if (!balances(step.back())) {
+        HeatBalance tally;
+        tally.start = static_cast<double>(before[z]);
+        tally.end = static_cast<double>(after[z]);
+        tally.generated = static_cast<double>(transfers.generated[z]);
+        tally.boundary = static_cast<double>(transfers.boundary[z]);
+        tally.exchange = static_cast<double>(transfers.exchange[z]);
+        const long double exact_error =
+            after[z] - before[z] - transfers.generated[z]
+            - transfers.boundary[z] - transfers.exchange[z];
+        const long double exact_scale =
+            std::abs(before[z]) + std::abs(after[z]) + std::abs(transfers.generated[z])
+            + std::abs(transfers.boundary[z]) + std::abs(transfers.exchange[z]);
+        if (!std::isfinite(static_cast<double>(exact_scale)) ||
+            std::abs(exact_error) > 2e-8L * exact_scale + 1e-8L) {
             throw std::runtime_error("step energy imbalance in zone " + plan.zones[z].name);
         }
+        step.push_back(tally);
     }
     for (std::size_t z = 0; z < step.size(); ++z) {
         auto& total = phase.zones[z].heat;
@@ -216,6 +255,12 @@ void record_step(const Plan& plan, const Mesh& mesh, const Loads& loads, Tick en
     ++phase.steps;
     phase.max_iterations = std::max(phase.max_iterations, result.iterations);
     phase.max_residual = std::max(phase.max_residual, result.residual_watts);
+}
+
+std::vector<double> zone_inventory(const Plan& plan, const Mesh& mesh,
+                                   const std::vector<double>& field) {
+    const auto exact = zone_inventory_exact(plan, mesh, field);
+    return {exact.begin(), exact.end()};
 }
 
 void validate_completed_phase(const Plan& plan, std::size_t index, const PhaseSummary& frame) {

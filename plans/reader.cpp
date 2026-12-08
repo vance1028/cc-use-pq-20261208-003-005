@@ -29,6 +29,8 @@ public:
 
     bool empty() const noexcept { return cursor_ == tokens_.size(); }
 
+    bool has_more() const noexcept { return cursor_ < tokens_.size(); }
+
     const std::string& next(const char* label) {
         if (empty()) {
             throw std::runtime_error(std::string("expected ") + label);
@@ -206,6 +208,11 @@ private:
         zone.capacity = row.number("volumetric heat capacity");
         zone.initial = row.number("initial temperature");
         zone.limit = row.number("temperature limit");
+        // Optional trailing principal-axis angle keeps the legacy nine-field
+        // zone record valid and equivalent to an axis-aligned material.
+        if (row.has_more()) {
+            zone.angle = row.number("principal axis angle degrees");
+        }
         declare_name(zones_, plan_.zones, zone.name);
         plan_.zones.push_back(std::move(zone));
     }
@@ -250,7 +257,11 @@ private:
         auto& phase = active_phase();
         const auto id = lookup(zones_, row.name());
         mark(source_seen_, id);
-        phase.sources[id] = row.number("volumetric heating");
+        const auto power = row.number("volumetric heating");
+        if (power < 0) {
+            throw std::runtime_error("invalid heat source in phase: " + phase.name);
+        }
+        phase.sources[id] = power;
     }
 
     void read_edge(Row& row) {
